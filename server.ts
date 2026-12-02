@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +9,6 @@ import dotenv from 'dotenv';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
-import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 
 dotenv.config();
 
@@ -46,10 +46,47 @@ const SESSION_SECRET: Buffer = process.env.SESSION_SECRET
   : crypto.randomBytes(32);
 
 // Initialize Firebase Admin ONLY for verifyIdToken (zero IAM required)
-const firebaseProjectId =
-  firebaseConfig?.projectId && firebaseConfig.projectId !== 'remixed-project-id'
-    ? firebaseConfig.projectId
-    : '';
+function resolveFirebaseProjectId(): string {
+  const envId = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    ''
+  ).trim();
+  if (envId && envId !== 'remixed-project-id') {
+    return envId;
+  }
+
+  try {
+    const req = createRequire(import.meta.url);
+    const cfg = req('./firebase-applet-config.json') as { projectId?: string };
+    if (cfg?.projectId && cfg.projectId !== 'remixed-project-id') {
+      return cfg.projectId;
+    }
+  } catch {
+    // Fall back to filesystem paths below
+  }
+
+  const candidateConfigs = [
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidateConfigs) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+        if (rawCfg?.projectId && rawCfg.projectId !== 'remixed-project-id') {
+          return rawCfg.projectId;
+        }
+      }
+    } catch {
+      // Try next path
+    }
+  }
+  return '';
+}
+
+const firebaseProjectId = resolveFirebaseProjectId();
 try {
   if (firebaseProjectId && !getApps().length) {
     initializeApp({ projectId: firebaseProjectId });
@@ -571,62 +608,66 @@ async function requireAuth(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Sesi login tidak ditemukan.' });
-    return;
-  }
-  const token = authHeader.slice(7).trim();
-  let payload = verifyToken(token);
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Sesi login tidak ditemukan.' });
+      return;
+    }
+    const token = authHeader.slice(7).trim();
+    let payload = verifyToken(token);
 
-  // Fallback for serverless instances: verify Firebase ID token directly
-  if (!payload && firebaseProjectId) {
-    try {
-      const decoded = await getAdminAuth(getApp()).verifyIdToken(token);
-      const email = (decoded.email ?? '').trim().toLowerCase();
-      if (decoded.email_verified && email === ADMIN_GOOGLE_EMAIL) {
-        const store = readStore();
-        payload = {
-          role: 'admin',
-          username: email,
-          displayName: decoded.name || 'Admin / Wali Kelas',
-          subjectIds: store.subjects.map((s) => s.id),
-          exp: Date.now() + 60 * 60 * 1000,
-        };
+    // Fallback for serverless instances: verify Firebase ID token directly
+    if (!payload && firebaseProjectId) {
+      try {
+        const decoded = await getAdminAuth(getApp()).verifyIdToken(token);
+        const email = (decoded.email ?? '').trim().toLowerCase();
+        if (decoded.email_verified && email === ADMIN_GOOGLE_EMAIL) {
+          const store = readStore();
+          payload = {
+            role: 'admin',
+            username: email,
+            displayName: decoded.name || 'Admin / Wali Kelas',
+            subjectIds: store.subjects.map((s) => s.id),
+            exp: Date.now() + 60 * 60 * 1000,
+          };
+        }
+      } catch {
+        // Invalid Firebase ID token
       }
-    } catch {
-      // Invalid Firebase ID token
     }
-  }
 
-  if (!payload) {
-    res.status(401).json({ error: 'Sesi login telah berakhir. Silakan login kembali.' });
-    return;
-  }
-
-  // Re-verify teacher subjectIds & walikelas managedClasses dynamically against current store
-  if (payload.role === 'teacher') {
-    const store = readStore();
-    const matchedSubjects = store.subjects
-      .filter((s) => s.teacherUsername.toLowerCase() === payload.username.toLowerCase())
-      .map((s) => s.id);
-    payload.subjectIds = matchedSubjects;
-  } else if (payload.role === 'walikelas') {
-    const store = readStore();
-    const matchedWali = (store.waliKelasAccounts ?? []).filter(
-      (w) => w.username.toLowerCase() === payload.username.toLowerCase()
-    );
-    payload.managedClasses = Array.from(
-      new Set(matchedWali.map((w) => w.className.trim()).filter(Boolean))
-    ).sort((a, b) => a.localeCompare(b));
-    if (matchedWali[0]) {
-      payload.displayName = matchedWali[0].fullName || payload.displayName;
-      payload.nip = matchedWali[0].nip;
+    if (!payload) {
+      res.status(401).json({ error: 'Sesi login telah berakhir. Silakan login kembali.' });
+      return;
     }
-  }
 
-  req.authUser = payload;
-  next();
+    // Re-verify teacher subjectIds & walikelas managedClasses dynamically against current store
+    if (payload.role === 'teacher') {
+      const store = readStore();
+      const matchedSubjects = store.subjects
+        .filter((s) => s.teacherUsername.toLowerCase() === payload.username.toLowerCase())
+        .map((s) => s.id);
+      payload.subjectIds = matchedSubjects;
+    } else if (payload.role === 'walikelas') {
+      const store = readStore();
+      const matchedWali = (store.waliKelasAccounts ?? []).filter(
+        (w) => w.username.toLowerCase() === payload.username.toLowerCase()
+      );
+      payload.managedClasses = Array.from(
+        new Set(matchedWali.map((w) => w.className.trim()).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b));
+      if (matchedWali[0]) {
+        payload.displayName = matchedWali[0].fullName || payload.displayName;
+        payload.nip = matchedWali[0].nip;
+      }
+    }
+
+    req.authUser = payload;
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -1889,6 +1930,11 @@ export function createApiApp(): Express {
       });
     }
   );
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const message = err instanceof Error ? err.message : 'Terjadi kesalahan pada server.';
+    res.status(500).json({ error: message });
+  });
 
   return app;
 }
