@@ -464,16 +464,42 @@ export default function App() {
     return res.credentials;
   }
 
-  async function ensureServerAdminToken(): Promise<boolean> {
-    if (getAuthToken()) return true;
+  async function ensureServerAdminToken(forceRefresh = false): Promise<boolean> {
+    if (!forceRefresh && getAuthToken()) return true;
     const fbUser = auth.currentUser;
     if (!fbUser) return false;
     try {
-      const idToken = await fbUser.getIdToken();
-      await loginWithGoogleToken(idToken);
+      const idToken = await fbUser.getIdToken(forceRefresh);
+      try {
+        await loginWithGoogleToken(idToken);
+      } catch {
+        // Fallback: server requireAuth also verifies Firebase ID token directly
+        setAuthToken(idToken);
+      }
       return Boolean(getAuthToken());
     } catch {
       return false;
+    }
+  }
+
+  async function runWithAdminServerAuth<T>(fn: () => Promise<T>): Promise<T> {
+    const ok = await ensureServerAdminToken(false);
+    if (!ok) {
+      throw new Error(
+        'Sesi login Google belum tersedia. Silakan keluar lalu masuk kembali dengan Google.'
+      );
+    }
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('Sesi login') || msg.includes('401')) {
+        const refreshed = await ensureServerAdminToken(true);
+        if (refreshed) {
+          return await fn();
+        }
+      }
+      throw err;
     }
   }
 
@@ -492,21 +518,19 @@ export default function App() {
         (w) => w.className.trim().toLowerCase() === className.trim().toLowerCase()
       );
       let nextHasPassword = Boolean(existingWali?.hasPassword);
-      const hasToken = await ensureServerAdminToken();
 
       if (payload.newPassword) {
-        if (!hasToken) {
-          throw new Error(
-            'Sesi server belum aktif untuk menyimpan password. Muat ulang halaman lalu coba lagi.'
-          );
-        }
-        const apiRes = await saveWaliKelasAccountApi(className, payload);
+        const apiRes = await runWithAdminServerAuth(() =>
+          saveWaliKelasAccountApi(className, payload)
+        );
         const updatedAcc = apiRes.waliKelasAccounts.find(
           (w) => w.className.trim().toLowerCase() === className.trim().toLowerCase()
         );
         nextHasPassword = Boolean(updatedAcc?.hasPassword ?? true);
-      } else if (hasToken) {
-        await saveWaliKelasAccountApi(className, payload).catch(() => null);
+      } else {
+        await runWithAdminServerAuth(() =>
+          saveWaliKelasAccountApi(className, payload)
+        ).catch(() => null);
       }
 
       await saveWaliAccountFirestore(
@@ -530,13 +554,7 @@ export default function App() {
     overwriteExisting: boolean;
   }): Promise<ProvisionedWaliCredential[]> {
     if (isCloudMode) {
-      const hasToken = await ensureServerAdminToken();
-      if (!hasToken) {
-        throw new Error(
-          'Sesi server belum aktif untuk membuat password massal. Muat ulang halaman lalu coba lagi.'
-        );
-      }
-      const res = await bulkProvisionWaliKelasAccountsApi(payload);
+      const res = await runWithAdminServerAuth(() => bulkProvisionWaliKelasAccountsApi(payload));
       await syncBulkWaliAccountsFirestore(res.waliKelasAccounts, databaseRef.current);
       return res.credentials;
     }

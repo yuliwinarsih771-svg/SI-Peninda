@@ -8,6 +8,7 @@ import dotenv from 'dotenv';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 
 dotenv.config();
 
@@ -45,24 +46,16 @@ const SESSION_SECRET: Buffer = process.env.SESSION_SECRET
   : crypto.randomBytes(32);
 
 // Initialize Firebase Admin ONLY for verifyIdToken (zero IAM required)
-let firebaseProjectId = '';
+const firebaseProjectId =
+  firebaseConfig?.projectId && firebaseConfig.projectId !== 'remixed-project-id'
+    ? firebaseConfig.projectId
+    : '';
 try {
-  const candidateConfigs = [
-    path.resolve(__dirname, 'firebase-applet-config.json'),
-    path.resolve(process.cwd(), 'firebase-applet-config.json'),
-  ];
-  const cfgPath = candidateConfigs.find((p) => fs.existsSync(p));
-  if (cfgPath) {
-    const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
-    if (rawCfg.projectId && rawCfg.projectId !== 'remixed-project-id') {
-      firebaseProjectId = rawCfg.projectId;
-      if (!getApps().length) {
-        initializeApp({ projectId: firebaseProjectId });
-      }
-    }
+  if (firebaseProjectId && !getApps().length) {
+    initializeApp({ projectId: firebaseProjectId });
   }
 } catch {
-  // Ignore if firebase config unavailable; username/password auth still works
+  // Ignore if already initialized
 }
 
 // --- Data Interfaces ---
@@ -573,14 +566,39 @@ function getClientWaliKelasList(store: StoreData) {
 }
 
 // --- Auth Middlewares ---
-function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+async function requireAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Sesi login tidak ditemukan.' });
     return;
   }
   const token = authHeader.slice(7).trim();
-  const payload = verifyToken(token);
+  let payload = verifyToken(token);
+
+  // Fallback for serverless instances: verify Firebase ID token directly
+  if (!payload && firebaseProjectId) {
+    try {
+      const decoded = await getAdminAuth(getApp()).verifyIdToken(token);
+      const email = (decoded.email ?? '').trim().toLowerCase();
+      if (decoded.email_verified && email === ADMIN_GOOGLE_EMAIL) {
+        const store = readStore();
+        payload = {
+          role: 'admin',
+          username: email,
+          displayName: decoded.name || 'Admin / Wali Kelas',
+          subjectIds: store.subjects.map((s) => s.id),
+          exp: Date.now() + 60 * 60 * 1000,
+        };
+      }
+    } catch {
+      // Invalid Firebase ID token
+    }
+  }
+
   if (!payload) {
     res.status(401).json({ error: 'Sesi login telah berakhir. Silakan login kembali.' });
     return;
