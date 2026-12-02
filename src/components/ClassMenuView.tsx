@@ -243,7 +243,9 @@ export function ClassMenuView({
                           </span>
                           <span className="font-mono-num text-slate-500">
                             @{matchedWali.username}{' '}
-                            {matchedWali.hasPassword ? '· Aktif' : '· Belum aktif'}
+                            {matchedWali.waliEmail || matchedWali.hasPassword
+                              ? '· Aktif'
+                              : '· Belum aktif'}
                           </span>
                         </div>
                       ) : (

@@ -286,7 +286,30 @@ export async function ensureFirestoreSeeded(seedDb: SasDatabase): Promise<boolea
     handleFirestoreError(error, OperationType.GET, 'settings/school');
   }
 
-  await writeEntireDatabaseToFirestore(seedDb);
+  const normalizedSeed: SasDatabase =
+    seedDb.waliKelasAccounts && seedDb.waliKelasAccounts.length > 0
+      ? seedDb
+      : {
+          ...seedDb,
+          waliKelasAccounts: (seedDb.school.classes ?? [seedDb.school.kelas])
+            .filter(Boolean)
+            .map((cls) => {
+              const slug = cls.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+              const isDefault =
+                cls.trim().toLowerCase() === (seedDb.school.kelas || '').trim().toLowerCase();
+              return {
+                id: `wali_${slug || 'kelas'}`,
+                className: cls.trim(),
+                username: `wali_${slug || 'kelas'}`,
+                waliEmail: '',
+                fullName: isDefault ? seedDb.school.waliKelasNama : `Wali Kelas ${cls.trim()}`,
+                nip: isDefault ? seedDb.school.waliKelasNip : '',
+                hasPassword: false,
+              };
+            }),
+        };
+
+  await writeEntireDatabaseToFirestore(normalizedSeed);
   return true;
 }
 

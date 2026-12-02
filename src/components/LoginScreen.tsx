@@ -95,6 +95,12 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
       const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
       if (msg.includes('popup-closed-by-user')) {
         setErrorMsg('Jendela login Google ditutup sebelum selesai.');
+      } else if (msg.includes('auth/unauthorized-domain')) {
+        setErrorMsg(
+          `Domain ${window.location.hostname} belum didaftarkan di Firebase Authentication (Authorized domains). Tambahkan domain ini di Firebase Console > Authentication > Settings > Authorized domains.`
+        );
+      } else if (msg.includes('auth/popup-blocked')) {
+        setErrorMsg('Popup login diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.');
       } else {
         setErrorMsg(msg);
       }
