@@ -95,6 +95,7 @@ interface SubjectRecord {
   group: string;
   order: number;
   teacherUsername: string;
+  teacherEmail?: string;
   teacherPasswordHash: string;
   teacherName: string;
   teacherNip: string;
@@ -131,6 +132,7 @@ interface WaliKelasAccountRecord {
   id: string;
   className: string;
   username: string;
+  waliEmail?: string;
   passwordHash: string;
   fullName: string;
   nip: string;
@@ -508,6 +510,7 @@ function toClientSubject(s: SubjectRecord) {
     group: s.group,
     order: s.order,
     teacherUsername: s.teacherUsername,
+    teacherEmail: s.teacherEmail ?? '',
     teacherName: s.teacherName,
     teacherNip: s.teacherNip,
     hasPassword: Boolean(s.teacherPasswordHash),
@@ -550,6 +553,7 @@ function getClientWaliKelasList(store: StoreData) {
         id: found.id,
         className: cls,
         username: found.username,
+        waliEmail: found.waliEmail ?? '',
         fullName: found.fullName,
         nip: found.nip,
         hasPassword: Boolean(found.passwordHash),
@@ -560,6 +564,7 @@ function getClientWaliKelasList(store: StoreData) {
       id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
       className: cls,
       username: defaultWaliUsername(cls),
+      waliEmail: '',
       fullName: isDefaultClass ? store.school.waliKelasNama : `Wali Kelas ${cls}`,
       nip: isDefaultClass ? store.school.waliKelasNip : '',
       hasPassword: false,
@@ -1421,6 +1426,9 @@ export function createApiApp(): Express {
       );
 
       subj.teacherUsername = username;
+      if (req.body?.teacherEmail !== undefined) {
+        subj.teacherEmail = sanitizeStr(req.body.teacherEmail, 120, '').toLowerCase();
+      }
       subj.teacherName = sanitizeStr(req.body?.teacherName, 100, subj.teacherName);
       subj.teacherNip = sanitizeStr(req.body?.teacherNip, 40, '');
 
@@ -1561,6 +1569,9 @@ export function createApiApp(): Express {
 
       record.className = targetClass;
       record.username = username;
+      if (req.body?.waliEmail !== undefined) {
+        record.waliEmail = sanitizeStr(req.body.waliEmail, 120, '').toLowerCase();
+      }
       record.fullName = sanitizeStr(req.body?.fullName, 100, record.fullName || `Wali Kelas ${targetClass}`);
       record.nip = sanitizeStr(req.body?.nip, 40, '');
 
@@ -1599,6 +1610,7 @@ export function createApiApp(): Express {
       const mode = req.body?.mode === 'uniform' ? 'uniform' : 'random';
       const customPassword = typeof req.body?.password === 'string' ? req.body.password : '';
       const overwriteExisting = Boolean(req.body?.overwriteExisting);
+      const incomingAccounts = Array.isArray(req.body?.accounts) ? req.body.accounts : [];
 
       if (mode === 'uniform' && customPassword.length < 6) {
         res.status(400).json({ error: 'Password seragam minimal 6 karakter.' });
@@ -1610,7 +1622,28 @@ export function createApiApp(): Express {
         store.waliKelasAccounts = [];
       }
 
-      const knownClasses = getAllKnownClasses(store);
+      const incomingMap = new Map<
+        string,
+        { className: string; username?: string; fullName?: string; nip?: string; waliEmail?: string }
+      >();
+      const extraClasses: string[] = [];
+      for (const raw of incomingAccounts) {
+        if (!raw || typeof raw !== 'object') continue;
+        const cls = sanitizeStr((raw as Record<string, unknown>).className, 30, '');
+        if (!cls) continue;
+        extraClasses.push(cls);
+        incomingMap.set(cls.toLowerCase(), {
+          className: cls,
+          username: sanitizeUsername((raw as Record<string, unknown>).username) ?? undefined,
+          fullName: sanitizeStr((raw as Record<string, unknown>).fullName, 100, '') || undefined,
+          nip: sanitizeStr((raw as Record<string, unknown>).nip, 40, ''),
+          waliEmail: sanitizeStr((raw as Record<string, unknown>).waliEmail, 120, '').toLowerCase(),
+        });
+      }
+
+      const knownClasses = Array.from(new Set([...getAllKnownClasses(store), ...extraClasses])).sort(
+        (a, b) => a.localeCompare(b)
+      );
       const credentials: Array<{
         className: string;
         fullName: string;
@@ -1620,6 +1653,7 @@ export function createApiApp(): Express {
       const generatedByUsername = new Map<string, { plain: string; hash: string }>();
 
       for (const cls of knownClasses) {
+        const extra = incomingMap.get(cls.toLowerCase());
         let record = store.waliKelasAccounts.find(
           (w) => w.className.trim().toLowerCase() === cls.toLowerCase()
         );
@@ -1628,12 +1662,19 @@ export function createApiApp(): Express {
           record = {
             id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now()}`,
             className: cls,
-            username: defaultWaliUsername(cls),
+            username: extra?.username ?? defaultWaliUsername(cls),
+            waliEmail: extra?.waliEmail ?? '',
             passwordHash: '',
-            fullName: isDefaultClass ? store.school.waliKelasNama : `Wali Kelas ${cls}`,
-            nip: isDefaultClass ? store.school.waliKelasNip : '',
+            fullName:
+              extra?.fullName ?? (isDefaultClass ? store.school.waliKelasNama : `Wali Kelas ${cls}`),
+            nip: extra?.nip ?? (isDefaultClass ? store.school.waliKelasNip : ''),
           };
           store.waliKelasAccounts.push(record);
+        } else if (extra) {
+          if (extra.fullName) record.fullName = extra.fullName;
+          if (extra.nip !== undefined) record.nip = extra.nip;
+          if (extra.waliEmail !== undefined) record.waliEmail = extra.waliEmail;
+          if (extra.username) record.username = extra.username;
         }
 
         if (!overwriteExisting && record.passwordHash) {
@@ -1664,6 +1705,10 @@ export function createApiApp(): Express {
           password: pair.plain,
         });
       }
+
+      const clsSet = new Set<string>(store.school.classes ?? [store.school.kelas]);
+      for (const cls of knownClasses) clsSet.add(cls);
+      store.school.classes = Array.from(clsSet).filter(Boolean).sort((a, b) => a.localeCompare(b));
 
       writeStore(store);
       res.json({

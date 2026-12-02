@@ -5,10 +5,12 @@ import { ProvisionedCredential, Student, Subject } from '../types/sas';
 interface TeacherAccountsViewProps {
   subjects: Subject[];
   students: Student[];
+  isCloudMode?: boolean;
   onSaveSubjectAccount: (
     subjectId: string,
     payload: {
       teacherUsername: string;
+      teacherEmail?: string;
       teacherName: string;
       teacherNip: string;
       newPassword?: string;
@@ -24,6 +26,7 @@ interface TeacherAccountsViewProps {
 interface DraftAccount {
   teacherName: string;
   teacherUsername: string;
+  teacherEmail: string;
   teacherNip: string;
   newPassword: string;
 }
@@ -31,6 +34,7 @@ interface DraftAccount {
 export function TeacherAccountsView({
   subjects,
   students,
+  isCloudMode = false,
   onSaveSubjectAccount,
   onBulkProvision,
 }: TeacherAccountsViewProps) {
@@ -55,6 +59,7 @@ export function TeacherAccountsView({
         next[s.id] = {
           teacherName: prev[s.id]?.teacherName ?? s.teacherName,
           teacherUsername: prev[s.id]?.teacherUsername ?? s.teacherUsername,
+          teacherEmail: prev[s.id]?.teacherEmail ?? (s.teacherEmail ?? ''),
           teacherNip: prev[s.id]?.teacherNip ?? s.teacherNip,
           newPassword: prev[s.id]?.newPassword ?? '',
         };
@@ -70,6 +75,7 @@ export function TeacherAccountsView({
         ...(prev[subjectId] ?? {
           teacherName: '',
           teacherUsername: '',
+          teacherEmail: '',
           teacherNip: '',
           newPassword: '',
         }),
@@ -86,6 +92,7 @@ export function TeacherAccountsView({
     try {
       await onSaveSubjectAccount(subject.id, {
         teacherUsername: d.teacherUsername.trim().toLowerCase(),
+        teacherEmail: d.teacherEmail.trim().toLowerCase(),
         teacherName: d.teacherName.trim(),
         teacherNip: d.teacherNip.trim(),
         newPassword: d.newPassword || undefined,
@@ -149,7 +156,9 @@ export function TeacherAccountsView({
     URL.revokeObjectURL(url);
   }
 
-  const activeCount = subjects.filter((s) => Boolean(s.hasPassword)).length;
+  const activeCount = subjects.filter((s) =>
+    isCloudMode ? Boolean(s.teacherEmail) : Boolean(s.hasPassword)
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -164,10 +173,12 @@ export function TeacherAccountsView({
               Akun Guru Mata Pelajaran ({activeCount}/{subjects.length} Aktif)
             </h2>
             <p className="text-xs text-slate-600 max-w-2xl">
-              Setiap mata pelajaran memiliki username dan password login tersendiri. Buat password
-              otomatis untuk semua mapel sekaligus atau atur satu per satu pada tabel di bawah.
+              {isCloudMode
+                ? 'Isikan Email Google masing-masing guru mapel agar guru dapat masuk langsung dari perangkat lain melalui Google ke database Cloud Firestore.'
+                : 'Setiap mata pelajaran memiliki username dan password login tersendiri. Buat password otomatis untuk semua mapel sekaligus atau atur satu per satu pada tabel di bawah.'}
             </p>
           </div>
+          {!isCloudMode && (
           <button
             type="submit"
             disabled={bulkLoading || (bulkMode === 'uniform' && uniformPassword.length < 6)}
@@ -176,9 +187,11 @@ export function TeacherAccountsView({
             <Wand2 className="w-3.5 h-3.5" />
             {bulkLoading ? 'Memproses...' : 'Buat Password Semua Mapel'}
           </button>
+          )}
         </div>
 
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-6 gap-y-3 text-xs text-slate-700">
+        {!isCloudMode && (
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-6 gap-y-3 text-xs text-slate-700">
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
               type="radio"
@@ -223,6 +236,7 @@ export function TeacherAccountsView({
             Timpa akun yang sudah memiliki password
           </label>
         </div>
+        )}
       </form>
 
       {/* Newly Generated Credentials Drawer */}
@@ -301,8 +315,9 @@ export function TeacherAccountsView({
                 <th className="py-3 px-4 min-w-[200px]">Mata Pelajaran</th>
                 <th className="py-3 px-4 w-20 text-right">Siswa</th>
                 <th className="py-3 px-4 min-w-[180px]">Nama Guru</th>
-                <th className="py-3 px-4 min-w-[160px]">Username Login *</th>
-                <th className="py-3 px-4 min-w-[180px]">Atur / Reset Password</th>
+                <th className="py-3 px-4 min-w-[210px]">Email Google (Cloud)</th>
+                {!isCloudMode && <th className="py-3 px-4 min-w-[150px]">Username Login *</th>}
+                {!isCloudMode && <th className="py-3 px-4 min-w-[170px]">Atur / Reset Password</th>}
                 <th className="py-3 px-4 min-w-[140px]">NIP</th>
                 <th className="py-3 px-4 w-32 text-right">Simpan</th>
               </tr>
@@ -312,6 +327,7 @@ export function TeacherAccountsView({
                 const draft = drafts[subj.id] ?? {
                   teacherName: subj.teacherName,
                   teacherUsername: subj.teacherUsername,
+                  teacherEmail: subj.teacherEmail ?? '',
                   teacherNip: subj.teacherNip,
                   newPassword: '',
                 };
@@ -324,6 +340,8 @@ export function TeacherAccountsView({
                   draft.teacherName !== subj.teacherName ||
                   draft.teacherUsername.trim().toLowerCase() !==
                     subj.teacherUsername.trim().toLowerCase() ||
+                  draft.teacherEmail.trim().toLowerCase() !==
+                    (subj.teacherEmail ?? '').trim().toLowerCase() ||
                   draft.teacherNip !== subj.teacherNip ||
                   draft.newPassword.length > 0;
 
@@ -337,10 +355,12 @@ export function TeacherAccountsView({
                     <td className="py-2.5 px-4">
                       <p className="font-medium text-slate-900">{subj.name}</p>
                       <p className="text-[11px]">
-                        {subj.hasPassword ? (
+                        {subj.teacherEmail ? (
+                          <span className="text-emerald-700">Cloud: {subj.teacherEmail}</span>
+                        ) : subj.hasPassword ? (
                           <span className="text-emerald-700">Password aktif</span>
                         ) : (
-                          <span className="text-amber-700">Belum ada password</span>
+                          <span className="text-amber-700">Belum ada email / password</span>
                         )}
                       </p>
                     </td>
@@ -358,34 +378,47 @@ export function TeacherAccountsView({
                     </td>
                     <td className="py-2 px-3">
                       <input
-                        type="text"
-                        value={draft.teacherUsername}
-                        onChange={(e) => updateDraft(subj.id, 'teacherUsername', e.target.value)}
-                        placeholder="guru_mapel"
-                        className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-slate-200 rounded focus:outline-none focus:border-blue-700"
+                        type="email"
+                        value={draft.teacherEmail}
+                        onChange={(e) => updateDraft(subj.id, 'teacherEmail', e.target.value)}
+                        placeholder="guru@gmail.com"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700"
                       />
                     </td>
-                    <td className="py-2 px-3">
-                      <div className="relative">
+                    {!isCloudMode && (
+                      <td className="py-2 px-3">
                         <input
-                          type={reveal ? 'text' : 'password'}
-                          value={draft.newPassword}
-                          onChange={(e) => updateDraft(subj.id, 'newPassword', e.target.value)}
-                          placeholder={subj.hasPassword ? 'Isi untuk ubah' : 'Min. 6 karakter'}
-                          className="w-full pl-2.5 pr-8 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700"
+                          type="text"
+                          value={draft.teacherUsername}
+                          onChange={(e) => updateDraft(subj.id, 'teacherUsername', e.target.value)}
+                          placeholder="guru_mapel"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-slate-200 rounded focus:outline-none focus:border-blue-700"
                         />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setShowPasswords((prev) => ({ ...prev, [subj.id]: !prev[subj.id] }))
-                          }
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                          aria-label="Lihat password"
-                        >
-                          {reveal ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
-                      </div>
-                    </td>
+                      </td>
+                    )}
+                    {!isCloudMode && (
+                      <td className="py-2 px-3">
+                        <div className="relative">
+                          <input
+                            type={reveal ? 'text' : 'password'}
+                            value={draft.newPassword}
+                            onChange={(e) => updateDraft(subj.id, 'newPassword', e.target.value)}
+                            placeholder={subj.hasPassword ? 'Isi untuk ubah' : 'Min. 6 karakter'}
+                            className="w-full pl-2.5 pr-8 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowPasswords((prev) => ({ ...prev, [subj.id]: !prev[subj.id] }))
+                            }
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                            aria-label="Lihat password"
+                          >
+                            {reveal ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </td>
+                    )}
                     <td className="py-2 px-3">
                       <input
                         type="text"

@@ -20,6 +20,7 @@ export interface Subject {
   group: string;
   order: number;
   teacherUsername: string;
+  teacherEmail?: string;
   teacherName: string;
   teacherNip: string;
   hasPassword?: boolean;
@@ -83,12 +84,15 @@ export interface AuthUser {
   subjectIds: string[];
   managedClasses?: string[];
   nip?: string;
+  email?: string;
+  authProvider?: 'firebase' | 'server';
 }
 
 export interface WaliKelasAccount {
   id: string;
   className: string;
   username: string;
+  waliEmail?: string;
   fullName: string;
   nip: string;
   hasPassword: boolean;

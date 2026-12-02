@@ -166,6 +166,7 @@ export async function saveTeacherAccountApi(
   subjectId: string,
   payload: {
     teacherUsername: string;
+    teacherEmail?: string;
     teacherName: string;
     teacherNip: string;
     newPassword?: string;
@@ -216,6 +217,7 @@ export async function saveWaliKelasAccountApi(
   className: string,
   payload: {
     username: string;
+    waliEmail?: string;
     fullName: string;
     nip: string;
     newPassword?: string;
@@ -231,6 +233,13 @@ export async function bulkProvisionWaliKelasAccountsApi(payload: {
   mode: 'random' | 'uniform';
   password?: string;
   overwriteExisting: boolean;
+  accounts?: Array<{
+    className: string;
+    username?: string;
+    fullName?: string;
+    nip?: string;
+    waliEmail?: string;
+  }>;
 }): Promise<{ waliKelasAccounts: WaliKelasAccount[]; credentials: ProvisionedWaliCredential[] }> {
   return apiFetch('/api/admin/walikelas-accounts/bulk-provision', {
     method: 'POST',

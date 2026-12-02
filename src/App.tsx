@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { signOut } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   FileSpreadsheet,
   FileUp,
@@ -43,8 +43,10 @@ import {
   fetchAdminBootstrap,
   fetchTeacherWorkspace,
   fetchWaliKelasWorkspace,
+  getAuthToken,
   ImportStudentPayloadItem,
   importStudentsApi,
+  loginWithGoogleToken,
   resetDatabaseApi,
   restoreDatabaseApi,
   saveSchoolConfigApi,
@@ -56,6 +58,26 @@ import {
   updateStudentApi,
   updateWaliKelasStudentNotesApi,
 } from './services/apiClient';
+import {
+  addStudentFirestore,
+  batchSaveTeacherScoresFirestore,
+  deleteStudentFirestore,
+  ensureFirestoreSeeded,
+  importStudentsFirestore,
+  resetOrRestoreFirestore,
+  resolveFirebaseAuthUser,
+  saveSchoolConfigFirestore,
+  saveStudentSubjectScoreFirestore,
+  saveSubjectAccountFirestore,
+  saveSubjectsListFirestore,
+  saveWaliAccountFirestore,
+  subscribeAdminDatabase,
+  subscribeTeacherDatabase,
+  subscribeWaliKelasDatabase,
+  syncBulkWaliAccountsFirestore,
+  updateStudentFirestore,
+  updateWaliStudentNotesFirestore,
+} from './services/firestoreDb';
 import {
   ActiveTab,
   AuthUser,
@@ -87,14 +109,15 @@ const TAB_DESCRIPTIONS: Record<ActiveTab, string> = {
   import: 'Impor data identitas siswa massal menggunakan templat Nama, NIS, NISN, Sekolah, Alamat, Kelas, Fase, Semester & Tahun.',
   siswa: 'Kelola identitas, nilai sumatif tiap mata pelajaran, absensi, dan catatan wali kelas.',
   gabung: 'Gabungkan nilai per mata pelajaran untuk seluruh kelas atau tempel langsung dari Excel.',
-  guru: 'Buat dan kelola username serta password akun login guru untuk setiap mata pelajaran.',
-  walikelas: 'Buat username dan password akun Wali Kelas agar dapat mengecek kelas asuhannya.',
+  guru: 'Atur akun login & Email Google guru untuk setiap mata pelajaran agar bisa diakses lintas perangkat.',
+  walikelas: 'Atur akun & Email Google Wali Kelas agar dapat mengecek kelas asuhannya.',
   cetak: 'Pratinjau dokumen Laporan Hasil Penilaian Sumatif Siswa siap cetak.',
   pengaturan: 'Atur profil sekolah, wali kelas, kepala sekolah, daftar mapel, dan cadangan data.',
 };
 
 export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [dataReady, setDataReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -105,6 +128,34 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [waliManagedClasses, setWaliManagedClasses] = useState<string[]>([]);
   const [waliProfiles, setWaliProfiles] = useState<WaliKelasAccount[]>([]);
+
+  const isCloudMode = authUser?.authProvider === 'firebase';
+
+  // Restore existing Firebase Google session on page refresh / cross-device reload
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (fbUser && fbUser.email && fbUser.emailVerified) {
+        try {
+          const resolved = await resolveFirebaseAuthUser(
+            fbUser.email,
+            fbUser.uid,
+            fbUser.displayName
+          );
+          if (resolved) {
+            if (resolved.role === 'admin') {
+              const idToken = await fbUser.getIdToken();
+              await loginWithGoogleToken(idToken).catch(() => null);
+            }
+            setAuthUser((curr) => curr ?? resolved);
+          }
+        } catch {
+          // Allow manual login screen if resolution fails
+        }
+      }
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
 
   const availableClasses = useMemo(() => {
     const set = new Set<string>();
@@ -119,6 +170,8 @@ export default function App() {
   }, [database.school.kelas, database.school.classes, database.students]);
 
   const debounceTimersRef = useRef<Record<string, number>>({});
+  const databaseRef = useRef<SasDatabase>(database);
+  databaseRef.current = database;
 
   useEffect(() => {
     if (!authUser) {
@@ -129,10 +182,82 @@ export default function App() {
     }
 
     let cancelled = false;
+    let firestoreUnsub: (() => void) | null = null;
     setLoadError(null);
 
     async function loadWorkspace() {
       try {
+        if (authUser?.authProvider === 'firebase') {
+          if (authUser.role === 'admin') {
+            const localSeed = await fetchAdminBootstrap().catch(() => null);
+            await ensureFirestoreSeeded(localSeed ?? DEFAULT_DATABASE);
+            if (cancelled) return;
+            firestoreUnsub = subscribeAdminDatabase(
+              DEFAULT_DATABASE,
+              (nextDb) => {
+                if (cancelled) return;
+                setDatabase(nextDb);
+                setSelectedStudentId((curr) =>
+                  curr && nextDb.students.some((s) => s.id === curr)
+                    ? curr
+                    : (nextDb.students[0]?.id ?? '')
+                );
+                setDataReady(true);
+              },
+              (err) => {
+                if (!cancelled) {
+                  setLoadError(err instanceof Error ? err.message : 'Gagal sinkronisasi database Cloud.');
+                }
+              }
+            );
+            return;
+          }
+
+          if (authUser.role === 'walikelas') {
+            const email = authUser.email || authUser.username;
+            firestoreUnsub = subscribeWaliKelasDatabase(
+              email,
+              DEFAULT_DATABASE,
+              ({ db: nextDb, managedClasses, waliProfiles: profiles }) => {
+                if (cancelled) return;
+                setDatabase(nextDb);
+                setWaliManagedClasses(managedClasses);
+                setWaliProfiles(profiles);
+                setSelectedStudentId((curr) =>
+                  curr && nextDb.students.some((s) => s.id === curr)
+                    ? curr
+                    : (nextDb.students[0]?.id ?? '')
+                );
+                setDataReady(true);
+              },
+              (err) => {
+                if (!cancelled) {
+                  setLoadError(err instanceof Error ? err.message : 'Gagal memuat data Wali Kelas.');
+                }
+              }
+            );
+            return;
+          }
+
+          const email = authUser.email || authUser.username;
+          firestoreUnsub = subscribeTeacherDatabase(
+            email,
+            DEFAULT_DATABASE,
+            (nextDb) => {
+              if (cancelled) return;
+              setDatabase(nextDb);
+              setDataReady(true);
+            },
+            (err) => {
+              if (!cancelled) {
+                setLoadError(err instanceof Error ? err.message : 'Gagal memuat data Guru.');
+              }
+            }
+          );
+          return;
+        }
+
+        // Legacy / Local server mode
         if (authUser?.role === 'admin') {
           const data = await fetchAdminBootstrap();
           if (cancelled) return;
@@ -173,6 +298,7 @@ export default function App() {
     void loadWorkspace();
     return () => {
       cancelled = true;
+      if (firestoreUnsub) firestoreUnsub();
     };
   }, [authUser]);
 
@@ -194,18 +320,27 @@ export default function App() {
       students: prev.students.map((s) => (s.id === updated.id ? updated : s)),
     }));
     scheduleDebouncedTask(`student_${updated.id}`, async () => {
-      await updateStudentApi(updated);
+      if (isCloudMode) {
+        await updateStudentFirestore(updated, databaseRef.current);
+      } else {
+        await updateStudentApi(updated);
+      }
     });
   }
 
   async function handleAddStudent(studentData: Omit<Student, 'id'>) {
+    if (isCloudMode) {
+      const created = await addStudentFirestore(studentData, databaseRef.current);
+      setSelectedStudentId(created.id);
+      setActiveTab('siswa');
+      return;
+    }
     const res = await addStudentApi(studentData);
     setDatabase((prev) => {
       const nextClasses = Array.from(
-        new Set([
-          ...(prev.school.classes ?? [prev.school.kelas]),
-          res.student.kelas,
-        ].filter(Boolean))
+        new Set(
+          [...(prev.school.classes ?? [prev.school.kelas]), res.student.kelas].filter(Boolean)
+        )
       ).sort((a, b) => a.localeCompare(b));
       return {
         ...prev,
@@ -218,6 +353,17 @@ export default function App() {
   }
 
   async function handleDeleteStudent(studentId: string) {
+    if (isCloudMode) {
+      await deleteStudentFirestore(
+        studentId,
+        databaseRef.current.subjects.map((s) => s.id)
+      );
+      if (selectedStudentId === studentId) {
+        const remaining = databaseRef.current.students.filter((s) => s.id !== studentId);
+        setSelectedStudentId(remaining[0]?.id ?? '');
+      }
+      return;
+    }
     await deleteStudentApi(studentId);
     setDatabase((prev) => {
       const remaining = prev.students.filter((s) => s.id !== studentId);
@@ -240,7 +386,16 @@ export default function App() {
         const nextArr = nextStudent.scores[subj.id] ?? [];
         if (JSON.stringify(oldArr) !== JSON.stringify(nextArr)) {
           scheduleDebouncedTask(`score_${nextStudent.id}_${subj.id}`, async () => {
-            await saveTeacherSubjectScoreApi(nextStudent.id, subj.id, nextArr);
+            if (isCloudMode) {
+              await saveStudentSubjectScoreFirestore(
+                nextStudent.id,
+                subj.id,
+                nextArr,
+                databaseRef.current
+              );
+            } else {
+              await saveTeacherSubjectScoreApi(nextStudent.id, subj.id, nextArr);
+            }
           });
         }
       }
@@ -250,22 +405,34 @@ export default function App() {
   function handleUpdateSchool(nextSchool: SchoolConfig) {
     setDatabase((prev) => ({ ...prev, school: nextSchool }));
     scheduleDebouncedTask('school_settings', async () => {
-      await saveSchoolConfigApi(nextSchool, database.printOptions);
+      if (isCloudMode) {
+        await saveSchoolConfigFirestore(nextSchool, databaseRef.current.printOptions);
+      } else {
+        await saveSchoolConfigApi(nextSchool, database.printOptions);
+      }
     });
   }
 
   function handleUpdatePrintOptions(nextPrint: PrintOptions) {
     setDatabase((prev) => ({ ...prev, printOptions: nextPrint }));
     scheduleDebouncedTask('school_settings', async () => {
-      await saveSchoolConfigApi(database.school, nextPrint);
+      if (isCloudMode) {
+        await saveSchoolConfigFirestore(databaseRef.current.school, nextPrint);
+      } else {
+        await saveSchoolConfigApi(database.school, nextPrint);
+      }
     });
   }
 
   function handleUpdateSubjects(nextSubjects: Subject[]) {
     setDatabase((prev) => ({ ...prev, subjects: nextSubjects }));
     scheduleDebouncedTask('subjects_list', async () => {
-      const res = await saveSubjectsListApi(nextSubjects);
-      setDatabase((prev) => ({ ...prev, subjects: res.subjects }));
+      if (isCloudMode) {
+        await saveSubjectsListFirestore(nextSubjects, databaseRef.current);
+      } else {
+        const res = await saveSubjectsListApi(nextSubjects);
+        setDatabase((prev) => ({ ...prev, subjects: res.subjects }));
+      }
     });
   }
 
@@ -273,11 +440,16 @@ export default function App() {
     subjectId: string,
     payload: {
       teacherUsername: string;
+      teacherEmail?: string;
       teacherName: string;
       teacherNip: string;
       newPassword?: string;
     }
   ) {
+    if (isCloudMode) {
+      await saveSubjectAccountFirestore(subjectId, payload, databaseRef.current);
+      return;
+    }
     const res = await saveTeacherAccountApi(subjectId, payload);
     setDatabase((prev) => ({ ...prev, subjects: res.subjects }));
   }
@@ -292,15 +464,58 @@ export default function App() {
     return res.credentials;
   }
 
+  async function ensureServerAdminToken(): Promise<boolean> {
+    if (getAuthToken()) return true;
+    const fbUser = auth.currentUser;
+    if (!fbUser) return false;
+    try {
+      const idToken = await fbUser.getIdToken();
+      await loginWithGoogleToken(idToken);
+      return Boolean(getAuthToken());
+    } catch {
+      return false;
+    }
+  }
+
   async function handleSaveWaliAccount(
     className: string,
     payload: {
       username: string;
+      waliEmail?: string;
       fullName: string;
       nip: string;
       newPassword?: string;
     }
   ) {
+    if (isCloudMode) {
+      const existingWali = (databaseRef.current.waliKelasAccounts ?? []).find(
+        (w) => w.className.trim().toLowerCase() === className.trim().toLowerCase()
+      );
+      let nextHasPassword = Boolean(existingWali?.hasPassword);
+      const hasToken = await ensureServerAdminToken();
+
+      if (payload.newPassword) {
+        if (!hasToken) {
+          throw new Error(
+            'Sesi server belum aktif untuk menyimpan password. Muat ulang halaman lalu coba lagi.'
+          );
+        }
+        const apiRes = await saveWaliKelasAccountApi(className, payload);
+        const updatedAcc = apiRes.waliKelasAccounts.find(
+          (w) => w.className.trim().toLowerCase() === className.trim().toLowerCase()
+        );
+        nextHasPassword = Boolean(updatedAcc?.hasPassword ?? true);
+      } else if (hasToken) {
+        await saveWaliKelasAccountApi(className, payload).catch(() => null);
+      }
+
+      await saveWaliAccountFirestore(
+        className,
+        { ...payload, hasPassword: nextHasPassword },
+        databaseRef.current
+      );
+      return;
+    }
     const res = await saveWaliKelasAccountApi(className, payload);
     setDatabase((prev) => ({
       ...prev,
@@ -314,6 +529,17 @@ export default function App() {
     password?: string;
     overwriteExisting: boolean;
   }): Promise<ProvisionedWaliCredential[]> {
+    if (isCloudMode) {
+      const hasToken = await ensureServerAdminToken();
+      if (!hasToken) {
+        throw new Error(
+          'Sesi server belum aktif untuk membuat password massal. Muat ulang halaman lalu coba lagi.'
+        );
+      }
+      const res = await bulkProvisionWaliKelasAccountsApi(payload);
+      await syncBulkWaliAccountsFirestore(res.waliKelasAccounts, databaseRef.current);
+      return res.credentials;
+    }
     const res = await bulkProvisionWaliKelasAccountsApi(payload);
     setDatabase((prev) => ({ ...prev, waliKelasAccounts: res.waliKelasAccounts }));
     return res.credentials;
@@ -326,6 +552,10 @@ export default function App() {
       catatan: string;
     }
   ) {
+    if (isCloudMode) {
+      await updateWaliStudentNotesFirestore(studentId, payload);
+      return;
+    }
     const res = await updateWaliKelasStudentNotesApi(studentId, payload);
     setDatabase((prev) => ({
       ...prev,
@@ -334,6 +564,10 @@ export default function App() {
   }
 
   async function handleSaveTeacherScore(studentId: string, subjectId: string, scores: number[]) {
+    if (isCloudMode) {
+      await saveStudentSubjectScoreFirestore(studentId, subjectId, scores, databaseRef.current);
+      return;
+    }
     const res = await saveTeacherSubjectScoreApi(studentId, subjectId, scores);
     setDatabase((prev) => ({
       ...prev,
@@ -349,6 +583,10 @@ export default function App() {
     subjectId: string,
     updates: Array<{ studentId: string; scores: number[] }>
   ) {
+    if (isCloudMode) {
+      await batchSaveTeacherScoresFirestore(subjectId, updates, databaseRef.current);
+      return;
+    }
     await batchSaveTeacherSubjectScoresApi(subjectId, updates);
     const updateMap = new Map(updates.map((u) => [u.studentId, u.scores]));
     setDatabase((prev) => ({
@@ -366,6 +604,17 @@ export default function App() {
     duplicateMode: 'skip' | 'update' | 'add';
     applySchoolFromFirst: boolean;
   }) {
+    if (isCloudMode) {
+      const res = await importStudentsFirestore(payload, databaseRef.current);
+      if (!selectedStudentId && res.students[0]?.id) {
+        setSelectedStudentId(res.students[0].id);
+      }
+      return {
+        importedCount: res.importedCount,
+        updatedCount: res.updatedCount,
+        skippedCount: res.skippedCount,
+      };
+    }
     const res = await importStudentsApi(payload);
     setDatabase((prev) => ({
       ...prev,
@@ -395,12 +644,22 @@ export default function App() {
   }
 
   async function handleResetDefault() {
+    if (isCloudMode) {
+      await resetOrRestoreFirestore(DEFAULT_DATABASE, databaseRef.current);
+      setSelectedStudentId(DEFAULT_DATABASE.students[0]?.id ?? '');
+      return;
+    }
     const res = await resetDatabaseApi();
     setDatabase(res);
     setSelectedStudentId(res.students[0]?.id ?? '');
   }
 
   async function handleRestoreDatabase(restored: SasDatabase) {
+    if (isCloudMode) {
+      await resetOrRestoreFirestore(restored, databaseRef.current);
+      setSelectedStudentId(restored.students[0]?.id ?? '');
+      return;
+    }
     const res = await restoreDatabaseApi(restored);
     setDatabase(res);
     setSelectedStudentId(res.students[0]?.id ?? '');
@@ -431,6 +690,14 @@ export default function App() {
   function navigateTab(tab: ActiveTab) {
     setActiveTab(tab);
     setMobileMenuOpen(false);
+  }
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <p className="text-sm text-slate-600">Memeriksa sesi login...</p>
+      </div>
+    );
   }
 
   if (!authUser) {
@@ -557,7 +824,7 @@ export default function App() {
             <div className="min-w-0">
               <p className="font-medium text-slate-800 truncate">{authUser.displayName}</p>
               <p className="text-[11px] font-mono-num text-slate-500 truncate">
-                @{authUser.username}
+                {authUser.email ?? `@${authUser.username}`}
               </p>
             </div>
             <button
@@ -684,6 +951,7 @@ export default function App() {
             <TeacherAccountsView
               subjects={database.subjects}
               students={database.students}
+              isCloudMode={isCloudMode}
               onSaveSubjectAccount={handleSaveSubjectAccount}
               onBulkProvision={handleBulkProvision}
             />
@@ -695,6 +963,7 @@ export default function App() {
               availableClasses={availableClasses}
               students={database.students}
               school={database.school}
+              isCloudMode={isCloudMode}
               onSaveWaliAccount={handleSaveWaliAccount}
               onBulkProvision={handleBulkProvisionWali}
             />

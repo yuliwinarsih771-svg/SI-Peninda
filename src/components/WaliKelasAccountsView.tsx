@@ -12,10 +12,12 @@ interface WaliKelasAccountsViewProps {
   availableClasses: string[];
   students: Student[];
   school: SchoolConfig;
+  isCloudMode?: boolean;
   onSaveWaliAccount: (
     className: string,
     payload: {
       username: string;
+      waliEmail?: string;
       fullName: string;
       nip: string;
       newPassword?: string;
@@ -31,6 +33,7 @@ interface WaliKelasAccountsViewProps {
 interface DraftWaliAccount {
   fullName: string;
   username: string;
+  waliEmail: string;
   nip: string;
   newPassword: string;
 }
@@ -57,6 +60,7 @@ export function WaliKelasAccountsView({
   availableClasses,
   students,
   school,
+  isCloudMode = false,
   onSaveWaliAccount,
   onBulkProvision,
 }: WaliKelasAccountsViewProps) {
@@ -74,6 +78,7 @@ export function WaliKelasAccountsView({
         id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
         className: cls,
         username: defaultUsernameForClass(cls),
+        waliEmail: '',
         fullName: isDefaultClass ? school.waliKelasNama : `Wali Kelas ${cls}`,
         nip: isDefaultClass ? school.waliKelasNip : '',
         hasPassword: false,
@@ -101,6 +106,7 @@ export function WaliKelasAccountsView({
         next[row.className] = {
           fullName: prev[row.className]?.fullName ?? row.fullName,
           username: prev[row.className]?.username ?? row.username,
+          waliEmail: prev[row.className]?.waliEmail ?? (row.waliEmail ?? ''),
           nip: prev[row.className]?.nip ?? row.nip,
           newPassword: prev[row.className]?.newPassword ?? '',
         };
@@ -116,6 +122,7 @@ export function WaliKelasAccountsView({
         ...(prev[className] ?? {
           fullName: '',
           username: '',
+          waliEmail: '',
           nip: '',
           newPassword: '',
         }),
@@ -127,11 +134,16 @@ export function WaliKelasAccountsView({
   async function handleSaveRow(row: WaliKelasAccount) {
     const d = drafts[row.className];
     if (!d) return;
+    if (d.newPassword && d.newPassword.length < 6) {
+      setRowError('Password baru minimal 6 karakter.');
+      return;
+    }
     setSavingClass(row.className);
     setRowError(null);
     try {
       await onSaveWaliAccount(row.className, {
         username: d.username.trim().toLowerCase(),
+        waliEmail: d.waliEmail.trim().toLowerCase(),
         fullName: d.fullName.trim(),
         nip: d.nip.trim(),
         newPassword: d.newPassword || undefined,
@@ -196,7 +208,9 @@ export function WaliKelasAccountsView({
     URL.revokeObjectURL(url);
   }
 
-  const activeCount = normalizedRows.filter((r) => r.hasPassword).length;
+  const activeCount = normalizedRows.filter(
+    (r) => Boolean(r.waliEmail) || Boolean(r.hasPassword)
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -211,9 +225,9 @@ export function WaliKelasAccountsView({
               Akun Wali Kelas ({activeCount}/{normalizedRows.length} Kelas Aktif)
             </h2>
             <p className="text-xs text-slate-600 max-w-2xl">
-              Buat username dan password khusus untuk setiap Wali Kelas agar saat login mereka
-              otomatis mengetahui kelas asuhannya, memantau rekap nilai siswa, mengisi catatan wali
-              kelas, dan mencetak rapor kelas tersebut.
+              {isCloudMode
+                ? 'Isikan Email Google (untuk akses Cloud lintas perangkat) serta atur Username & Password untuk masing-masing Wali Kelas agar dapat mengecek kelas asuhannya.'
+                : 'Buat username dan password khusus untuk setiap Wali Kelas agar saat login mereka otomatis mengetahui kelas asuhannya, memantau rekap nilai siswa, mengisi catatan wali kelas, dan mencetak rapor kelas tersebut.'}
             </p>
           </div>
           <button
@@ -351,10 +365,11 @@ export function WaliKelasAccountsView({
                 <th className="py-3 px-4 w-12 text-center">No</th>
                 <th className="py-3 px-4 min-w-[140px]">Kelas Asuhan</th>
                 <th className="py-3 px-4 w-20 text-right">Siswa</th>
-                <th className="py-3 px-4 min-w-[200px]">Nama Wali Kelas</th>
-                <th className="py-3 px-4 min-w-[160px]">Username Login *</th>
-                <th className="py-3 px-4 min-w-[180px]">Atur / Reset Password</th>
-                <th className="py-3 px-4 min-w-[150px]">NIP</th>
+                <th className="py-3 px-4 min-w-[180px]">Nama Wali Kelas</th>
+                <th className="py-3 px-4 min-w-[210px]">Email Google (Cloud)</th>
+                <th className="py-3 px-4 min-w-[150px]">Username Login *</th>
+                <th className="py-3 px-4 min-w-[175px]">Password</th>
+                <th className="py-3 px-4 min-w-[140px]">NIP</th>
                 <th className="py-3 px-4 w-32 text-right">Simpan</th>
               </tr>
             </thead>
@@ -363,6 +378,7 @@ export function WaliKelasAccountsView({
                 const draft = drafts[row.className] ?? {
                   fullName: row.fullName,
                   username: row.username,
+                  waliEmail: row.waliEmail ?? '',
                   nip: row.nip,
                   newPassword: '',
                 };
@@ -374,6 +390,8 @@ export function WaliKelasAccountsView({
                 const isDirty =
                   draft.fullName !== row.fullName ||
                   draft.username.trim().toLowerCase() !== row.username.trim().toLowerCase() ||
+                  draft.waliEmail.trim().toLowerCase() !==
+                    (row.waliEmail ?? '').trim().toLowerCase() ||
                   draft.nip !== row.nip ||
                   draft.newPassword.length > 0;
 
@@ -387,10 +405,14 @@ export function WaliKelasAccountsView({
                     <td className="py-2.5 px-4">
                       <p className="font-semibold text-slate-900">Kelas {row.className}</p>
                       <p className="text-[11px]">
-                        {row.hasPassword ? (
-                          <span className="text-emerald-700">Akun aktif</span>
+                        {row.waliEmail && row.hasPassword ? (
+                          <span className="text-emerald-700">Cloud &amp; Password aktif</span>
+                        ) : row.waliEmail ? (
+                          <span className="text-emerald-700">Cloud: {row.waliEmail}</span>
+                        ) : row.hasPassword ? (
+                          <span className="text-emerald-700">Password aktif</span>
                         ) : (
-                          <span className="text-amber-700">Belum ada password</span>
+                          <span className="text-amber-700">Belum ada email / password</span>
                         )}
                       </p>
                     </td>
@@ -403,6 +425,15 @@ export function WaliKelasAccountsView({
                         value={draft.fullName}
                         onChange={(e) => updateDraft(row.className, 'fullName', e.target.value)}
                         placeholder="Nama & gelar wali kelas"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700"
+                      />
+                    </td>
+                    <td className="py-2 px-3">
+                      <input
+                        type="email"
+                        value={draft.waliEmail}
+                        onChange={(e) => updateDraft(row.className, 'waliEmail', e.target.value)}
+                        placeholder="walikelas@gmail.com"
                         className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700"
                       />
                     </td>
