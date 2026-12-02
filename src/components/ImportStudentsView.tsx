@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import readXlsxFile from 'read-excel-file/browser';
-import writeXlsxFile, { type Row } from 'write-excel-file/browser';
+import type { Row } from 'write-excel-file/browser';
 import {
   CheckCircle2,
   ClipboardCopy,
@@ -545,6 +544,7 @@ export function ImportStudentsView({
     ]);
 
     try {
+      const { default: writeXlsxFile } = await import('write-excel-file/browser');
       await writeXlsxFile([headerRow, ...dataRows], {
         sheet: sheetTitle,
         stickyRowsCount: 1,
@@ -652,6 +652,7 @@ export function ImportStudentsView({
     const lowerName = file.name.toLowerCase();
     if (lowerName.endsWith('.xlsx')) {
       try {
+        const { default: readXlsxFile } = await import('read-excel-file/browser');
         const sheets = await readXlsxFile(file);
         const nonEmptySheet =
           sheets.find((s) =>

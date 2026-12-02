@@ -3,8 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileSpreadsheet,
   FileUp,
@@ -20,20 +19,45 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { ClassLedgerView } from './components/ClassLedgerView';
-import { ClassMenuView } from './components/ClassMenuView';
-import { ImportStudentsView } from './components/ImportStudentsView';
-import { LoginScreen } from './components/LoginScreen';
-import { PrintPreviewView } from './components/PrintPreviewView';
-import { SettingsView } from './components/SettingsView';
-import { StudentEditorView } from './components/StudentEditorView';
-import { SubjectMergeView } from './components/SubjectMergeView';
-import { TeacherAccountsView } from './components/TeacherAccountsView';
-import { TeacherPortalView } from './components/TeacherPortalView';
-import { WaliKelasAccountsView } from './components/WaliKelasAccountsView';
-import { WaliKelasPortalView } from './components/WaliKelasPortalView';
 import { DEFAULT_DATABASE } from './constants/defaultData';
-import { auth } from './firebase';
+
+const ClassLedgerView = lazy(() =>
+  import('./components/ClassLedgerView').then((m) => ({ default: m.ClassLedgerView }))
+);
+const ClassMenuView = lazy(() =>
+  import('./components/ClassMenuView').then((m) => ({ default: m.ClassMenuView }))
+);
+const ImportStudentsView = lazy(() =>
+  import('./components/ImportStudentsView').then((m) => ({ default: m.ImportStudentsView }))
+);
+const LoginScreen = lazy(() =>
+  import('./components/LoginScreen').then((m) => ({ default: m.LoginScreen }))
+);
+const PrintPreviewView = lazy(() =>
+  import('./components/PrintPreviewView').then((m) => ({ default: m.PrintPreviewView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const StudentEditorView = lazy(() =>
+  import('./components/StudentEditorView').then((m) => ({ default: m.StudentEditorView }))
+);
+const SubjectMergeView = lazy(() =>
+  import('./components/SubjectMergeView').then((m) => ({ default: m.SubjectMergeView }))
+);
+const TeacherAccountsView = lazy(() =>
+  import('./components/TeacherAccountsView').then((m) => ({ default: m.TeacherAccountsView }))
+);
+const TeacherPortalView = lazy(() =>
+  import('./components/TeacherPortalView').then((m) => ({ default: m.TeacherPortalView }))
+);
+const WaliKelasAccountsView = lazy(() =>
+  import('./components/WaliKelasAccountsView').then((m) => ({ default: m.WaliKelasAccountsView }))
+);
+const WaliKelasPortalView = lazy(() =>
+  import('./components/WaliKelasPortalView').then((m) => ({ default: m.WaliKelasPortalView }))
+);
+const loadFirebaseAuth = () => import('./firebaseAuth');
 import {
   addStudentApi,
   batchSaveTeacherSubjectScoresApi,
@@ -58,26 +82,8 @@ import {
   updateStudentApi,
   updateWaliKelasStudentNotesApi,
 } from './services/apiClient';
-import {
-  addStudentFirestore,
-  batchSaveTeacherScoresFirestore,
-  deleteStudentFirestore,
-  ensureFirestoreSeeded,
-  importStudentsFirestore,
-  resetOrRestoreFirestore,
-  resolveFirebaseAuthUser,
-  saveSchoolConfigFirestore,
-  saveStudentSubjectScoreFirestore,
-  saveSubjectAccountFirestore,
-  saveSubjectsListFirestore,
-  saveWaliAccountFirestore,
-  subscribeAdminDatabase,
-  subscribeTeacherDatabase,
-  subscribeWaliKelasDatabase,
-  syncBulkWaliAccountsFirestore,
-  updateStudentFirestore,
-  updateWaliStudentNotesFirestore,
-} from './services/firestoreDb';
+
+const loadFirestoreDb = () => import('./services/firestoreDb');
 import {
   ActiveTab,
   AuthUser,
@@ -133,28 +139,45 @@ export default function App() {
 
   // Restore existing Firebase Google session on page refresh / cross-device reload
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser && fbUser.email && fbUser.emailVerified) {
-        try {
-          const resolved = await resolveFirebaseAuthUser(
-            fbUser.email,
-            fbUser.uid,
-            fbUser.displayName
-          );
-          if (resolved) {
-            if (resolved.role === 'admin') {
-              const idToken = await fbUser.getIdToken();
-              await loginWithGoogleToken(idToken).catch(() => null);
+    let active = true;
+    let unsub: (() => void) | undefined;
+
+    Promise.all([import('firebase/auth'), loadFirebaseAuth()])
+      .then(([{ onAuthStateChanged }, { auth }]) => {
+        if (!active) return;
+        unsub = onAuthStateChanged(auth, async (fbUser) => {
+          if (fbUser && fbUser.email && fbUser.emailVerified) {
+            try {
+              const { resolveFirebaseAuthUser } = await loadFirestoreDb();
+              const resolved = await resolveFirebaseAuthUser(
+                fbUser.email,
+                fbUser.uid,
+                fbUser.displayName
+              );
+              if (resolved && active) {
+                if (resolved.role === 'admin') {
+                  const idToken = await fbUser.getIdToken();
+                  await loginWithGoogleToken(idToken).catch(() => null);
+                }
+                setAuthUser((curr) => curr ?? resolved);
+              }
+            } catch {
+              // Allow manual login screen if resolution fails
             }
-            setAuthUser((curr) => curr ?? resolved);
           }
-        } catch {
-          // Allow manual login screen if resolution fails
-        }
-      }
-      setAuthReady(true);
-    });
-    return () => unsub();
+          if (active) {
+            setAuthReady(true);
+          }
+        });
+      })
+      .catch(() => {
+        if (active) setAuthReady(true);
+      });
+
+    return () => {
+      active = false;
+      if (unsub) unsub();
+    };
   }, []);
 
   const availableClasses = useMemo(() => {
@@ -188,6 +211,14 @@ export default function App() {
     async function loadWorkspace() {
       try {
         if (authUser?.authProvider === 'firebase') {
+          const {
+            ensureFirestoreSeeded,
+            subscribeAdminDatabase,
+            subscribeTeacherDatabase,
+            subscribeWaliKelasDatabase,
+          } = await loadFirestoreDb();
+          if (cancelled) return;
+
           if (authUser.role === 'admin') {
             const localSeed = await fetchAdminBootstrap().catch(() => null);
             await ensureFirestoreSeeded(localSeed ?? DEFAULT_DATABASE);
@@ -321,6 +352,7 @@ export default function App() {
     }));
     scheduleDebouncedTask(`student_${updated.id}`, async () => {
       if (isCloudMode) {
+        const { updateStudentFirestore } = await loadFirestoreDb();
         await updateStudentFirestore(updated, databaseRef.current);
       } else {
         await updateStudentApi(updated);
@@ -330,6 +362,7 @@ export default function App() {
 
   async function handleAddStudent(studentData: Omit<Student, 'id'>) {
     if (isCloudMode) {
+      const { addStudentFirestore } = await loadFirestoreDb();
       const created = await addStudentFirestore(studentData, databaseRef.current);
       setSelectedStudentId(created.id);
       setActiveTab('siswa');
@@ -354,6 +387,7 @@ export default function App() {
 
   async function handleDeleteStudent(studentId: string) {
     if (isCloudMode) {
+      const { deleteStudentFirestore } = await loadFirestoreDb();
       await deleteStudentFirestore(
         studentId,
         databaseRef.current.subjects.map((s) => s.id)
@@ -387,6 +421,7 @@ export default function App() {
         if (JSON.stringify(oldArr) !== JSON.stringify(nextArr)) {
           scheduleDebouncedTask(`score_${nextStudent.id}_${subj.id}`, async () => {
             if (isCloudMode) {
+              const { saveStudentSubjectScoreFirestore } = await loadFirestoreDb();
               await saveStudentSubjectScoreFirestore(
                 nextStudent.id,
                 subj.id,
@@ -406,6 +441,7 @@ export default function App() {
     setDatabase((prev) => ({ ...prev, school: nextSchool }));
     scheduleDebouncedTask('school_settings', async () => {
       if (isCloudMode) {
+        const { saveSchoolConfigFirestore } = await loadFirestoreDb();
         await saveSchoolConfigFirestore(nextSchool, databaseRef.current.printOptions);
       } else {
         await saveSchoolConfigApi(nextSchool, database.printOptions);
@@ -417,6 +453,7 @@ export default function App() {
     setDatabase((prev) => ({ ...prev, printOptions: nextPrint }));
     scheduleDebouncedTask('school_settings', async () => {
       if (isCloudMode) {
+        const { saveSchoolConfigFirestore } = await loadFirestoreDb();
         await saveSchoolConfigFirestore(databaseRef.current.school, nextPrint);
       } else {
         await saveSchoolConfigApi(database.school, nextPrint);
@@ -428,6 +465,7 @@ export default function App() {
     setDatabase((prev) => ({ ...prev, subjects: nextSubjects }));
     scheduleDebouncedTask('subjects_list', async () => {
       if (isCloudMode) {
+        const { saveSubjectsListFirestore } = await loadFirestoreDb();
         await saveSubjectsListFirestore(nextSubjects, databaseRef.current);
       } else {
         const res = await saveSubjectsListApi(nextSubjects);
@@ -447,6 +485,7 @@ export default function App() {
     }
   ) {
     if (isCloudMode) {
+      const { saveSubjectAccountFirestore } = await loadFirestoreDb();
       await saveSubjectAccountFirestore(subjectId, payload, databaseRef.current);
       return;
     }
@@ -466,6 +505,7 @@ export default function App() {
 
   async function ensureServerAdminToken(forceRefresh = false): Promise<boolean> {
     if (!forceRefresh && getAuthToken()) return true;
+    const { auth } = await loadFirebaseAuth();
     const fbUser = auth.currentUser;
     if (!fbUser) return false;
     try {
@@ -533,6 +573,7 @@ export default function App() {
         ).catch(() => null);
       }
 
+      const { saveWaliAccountFirestore } = await loadFirestoreDb();
       await saveWaliAccountFirestore(
         className,
         { ...payload, hasPassword: nextHasPassword },
@@ -555,6 +596,7 @@ export default function App() {
   }): Promise<ProvisionedWaliCredential[]> {
     if (isCloudMode) {
       const res = await runWithAdminServerAuth(() => bulkProvisionWaliKelasAccountsApi(payload));
+      const { syncBulkWaliAccountsFirestore } = await loadFirestoreDb();
       await syncBulkWaliAccountsFirestore(res.waliKelasAccounts, databaseRef.current);
       return res.credentials;
     }
@@ -571,6 +613,7 @@ export default function App() {
     }
   ) {
     if (isCloudMode) {
+      const { updateWaliStudentNotesFirestore } = await loadFirestoreDb();
       await updateWaliStudentNotesFirestore(studentId, payload);
       return;
     }
@@ -583,6 +626,7 @@ export default function App() {
 
   async function handleSaveTeacherScore(studentId: string, subjectId: string, scores: number[]) {
     if (isCloudMode) {
+      const { saveStudentSubjectScoreFirestore } = await loadFirestoreDb();
       await saveStudentSubjectScoreFirestore(studentId, subjectId, scores, databaseRef.current);
       return;
     }
@@ -602,6 +646,7 @@ export default function App() {
     updates: Array<{ studentId: string; scores: number[] }>
   ) {
     if (isCloudMode) {
+      const { batchSaveTeacherScoresFirestore } = await loadFirestoreDb();
       await batchSaveTeacherScoresFirestore(subjectId, updates, databaseRef.current);
       return;
     }
@@ -623,6 +668,7 @@ export default function App() {
     applySchoolFromFirst: boolean;
   }) {
     if (isCloudMode) {
+      const { importStudentsFirestore } = await loadFirestoreDb();
       const res = await importStudentsFirestore(payload, databaseRef.current);
       if (!selectedStudentId && res.students[0]?.id) {
         setSelectedStudentId(res.students[0].id);
@@ -663,6 +709,7 @@ export default function App() {
 
   async function handleResetDefault() {
     if (isCloudMode) {
+      const { resetOrRestoreFirestore } = await loadFirestoreDb();
       await resetOrRestoreFirestore(DEFAULT_DATABASE, databaseRef.current);
       setSelectedStudentId(DEFAULT_DATABASE.students[0]?.id ?? '');
       return;
@@ -674,6 +721,7 @@ export default function App() {
 
   async function handleRestoreDatabase(restored: SasDatabase) {
     if (isCloudMode) {
+      const { resetOrRestoreFirestore } = await loadFirestoreDb();
       await resetOrRestoreFirestore(restored, databaseRef.current);
       setSelectedStudentId(restored.students[0]?.id ?? '');
       return;
@@ -688,7 +736,15 @@ export default function App() {
     setAuthUser(null);
     setActiveTab('rekap');
     setSelectedClass('ALL');
-    await signOut(auth).catch(() => {});
+    try {
+      const [{ signOut }, { auth }] = await Promise.all([
+        import('firebase/auth'),
+        loadFirebaseAuth(),
+      ]);
+      await signOut(auth).catch(() => {});
+    } catch {
+      // Ignore Firebase sign-out cleanup errors
+    }
   }
 
   function handleSelectClassAndNavigate(className: string, targetTab: ActiveTab) {
@@ -719,7 +775,17 @@ export default function App() {
   }
 
   if (!authUser) {
-    return <LoginScreen onAuthenticated={(user) => setAuthUser(user)} />;
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+            <p className="text-sm text-slate-600">Memuat halaman login...</p>
+          </div>
+        }
+      >
+        <LoginScreen onAuthenticated={(user) => setAuthUser(user)} />
+      </Suspense>
+    );
   }
 
   if (loadError) {
@@ -750,35 +816,51 @@ export default function App() {
   // --- Wali Kelas Portal View ---
   if (authUser.role === 'walikelas') {
     return (
-      <WaliKelasPortalView
-        username={authUser.username}
-        displayName={authUser.displayName}
-        nip={authUser.nip}
-        managedClasses={waliManagedClasses.length > 0 ? waliManagedClasses : (authUser.managedClasses ?? [])}
-        waliProfiles={waliProfiles}
-        school={database.school}
-        printOptions={database.printOptions}
-        subjects={database.subjects}
-        students={database.students}
-        onSaveStudentNotes={handleSaveWaliStudentNotes}
-        onSignOut={handleSignOut}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+            <p className="text-sm text-slate-600">Memuat portal wali kelas...</p>
+          </div>
+        }
+      >
+        <WaliKelasPortalView
+          username={authUser.username}
+          displayName={authUser.displayName}
+          nip={authUser.nip}
+          managedClasses={waliManagedClasses.length > 0 ? waliManagedClasses : (authUser.managedClasses ?? [])}
+          waliProfiles={waliProfiles}
+          school={database.school}
+          printOptions={database.printOptions}
+          subjects={database.subjects}
+          students={database.students}
+          onSaveStudentNotes={handleSaveWaliStudentNotes}
+          onSignOut={handleSignOut}
+        />
+      </Suspense>
     );
   }
 
   // --- Teacher Portal View (Guru Mata Pelajaran) ---
   if (authUser.role !== 'admin') {
     return (
-      <TeacherPortalView
-        teacherUsername={authUser.username}
-        teacherDisplayName={authUser.displayName}
-        subjects={database.subjects}
-        students={database.students}
-        school={database.school}
-        onSaveStudentSubjectScores={handleSaveTeacherScore}
-        onBatchSaveSubjectScores={handleBatchSaveTeacherScores}
-        onSignOut={handleSignOut}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+            <p className="text-sm text-slate-600">Memuat portal guru...</p>
+          </div>
+        }
+      >
+        <TeacherPortalView
+          teacherUsername={authUser.username}
+          teacherDisplayName={authUser.displayName}
+          subjects={database.subjects}
+          students={database.students}
+          school={database.school}
+          onSaveStudentSubjectScores={handleSaveTeacherScore}
+          onBatchSaveSubjectScores={handleBatchSaveTeacherScores}
+          onSignOut={handleSignOut}
+        />
+      </Suspense>
     );
   }
 
@@ -889,129 +971,137 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 print:p-0 max-w-[1400px] w-full mx-auto">
-          {activeTab === 'kelas' && (
-            <ClassMenuView
-              students={database.students}
-              subjects={database.subjects}
-              school={database.school}
-              selectedClass={selectedClass}
-              waliKelasAccounts={database.waliKelasAccounts ?? []}
-              onSelectClassAndNavigate={handleSelectClassAndNavigate}
-              onUpdateSchool={handleUpdateSchool}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="bg-white border border-slate-200 rounded-lg p-8 text-center">
+                <p className="text-sm text-slate-500">Memuat modul...</p>
+              </div>
+            }
+          >
+            {activeTab === 'kelas' && (
+              <ClassMenuView
+                students={database.students}
+                subjects={database.subjects}
+                school={database.school}
+                selectedClass={selectedClass}
+                waliKelasAccounts={database.waliKelasAccounts ?? []}
+                onSelectClassAndNavigate={handleSelectClassAndNavigate}
+                onUpdateSchool={handleUpdateSchool}
+              />
+            )}
 
-          {activeTab === 'rekap' && (
-            <ClassLedgerView
-              students={database.students}
-              subjects={database.subjects}
-              school={database.school}
-              selectedStudentId={selectedStudent?.id ?? ''}
-              selectedClass={selectedClass}
-              availableClasses={availableClasses}
-              onSelectClass={setSelectedClass}
-              onSelectAndEdit={(id) => {
-                setSelectedStudentId(id);
-                setActiveTab('siswa');
-              }}
-              onSelectAndPrint={(id) => {
-                setSelectedStudentId(id);
-                setActiveTab('cetak');
-              }}
-              onAddStudent={handleAddStudent}
-              onDeleteStudent={handleDeleteStudent}
-            />
-          )}
+            {activeTab === 'rekap' && (
+              <ClassLedgerView
+                students={database.students}
+                subjects={database.subjects}
+                school={database.school}
+                selectedStudentId={selectedStudent?.id ?? ''}
+                selectedClass={selectedClass}
+                availableClasses={availableClasses}
+                onSelectClass={setSelectedClass}
+                onSelectAndEdit={(id) => {
+                  setSelectedStudentId(id);
+                  setActiveTab('siswa');
+                }}
+                onSelectAndPrint={(id) => {
+                  setSelectedStudentId(id);
+                  setActiveTab('cetak');
+                }}
+                onAddStudent={handleAddStudent}
+                onDeleteStudent={handleDeleteStudent}
+              />
+            )}
 
-          {activeTab === 'import' && (
-            <ImportStudentsView
-              students={database.students}
-              school={database.school}
-              availableClasses={availableClasses}
-              selectedClass={selectedClass}
-              onImportStudents={handleImportStudents}
-              onCreateClass={handleCreateClass}
-              onGoToLedger={() => setActiveTab('rekap')}
-            />
-          )}
+            {activeTab === 'import' && (
+              <ImportStudentsView
+                students={database.students}
+                school={database.school}
+                availableClasses={availableClasses}
+                selectedClass={selectedClass}
+                onImportStudents={handleImportStudents}
+                onCreateClass={handleCreateClass}
+                onGoToLedger={() => setActiveTab('rekap')}
+              />
+            )}
 
-          {activeTab === 'siswa' && (
-            <StudentEditorView
-              students={database.students}
-              selectedStudent={selectedStudent}
-              subjects={database.subjects}
-              school={database.school}
-              selectedClass={selectedClass}
-              availableClasses={availableClasses}
-              onSelectClass={setSelectedClass}
-              onSelectStudent={setSelectedStudentId}
-              onUpdateStudent={handleUpdateStudent}
-              onPrintStudent={(id) => {
-                setSelectedStudentId(id);
-                setActiveTab('cetak');
-              }}
-            />
-          )}
+            {activeTab === 'siswa' && (
+              <StudentEditorView
+                students={database.students}
+                selectedStudent={selectedStudent}
+                subjects={database.subjects}
+                school={database.school}
+                selectedClass={selectedClass}
+                availableClasses={availableClasses}
+                onSelectClass={setSelectedClass}
+                onSelectStudent={setSelectedStudentId}
+                onUpdateStudent={handleUpdateStudent}
+                onPrintStudent={(id) => {
+                  setSelectedStudentId(id);
+                  setActiveTab('cetak');
+                }}
+              />
+            )}
 
-          {activeTab === 'gabung' && (
-            <SubjectMergeView
-              students={database.students}
-              subjects={database.subjects}
-              school={database.school}
-              selectedClass={selectedClass}
-              availableClasses={availableClasses}
-              onSelectClass={setSelectedClass}
-              onUpdateStudents={handleUpdateStudents}
-            />
-          )}
+            {activeTab === 'gabung' && (
+              <SubjectMergeView
+                students={database.students}
+                subjects={database.subjects}
+                school={database.school}
+                selectedClass={selectedClass}
+                availableClasses={availableClasses}
+                onSelectClass={setSelectedClass}
+                onUpdateStudents={handleUpdateStudents}
+              />
+            )}
 
-          {activeTab === 'guru' && (
-            <TeacherAccountsView
-              subjects={database.subjects}
-              students={database.students}
-              isCloudMode={isCloudMode}
-              onSaveSubjectAccount={handleSaveSubjectAccount}
-              onBulkProvision={handleBulkProvision}
-            />
-          )}
+            {activeTab === 'guru' && (
+              <TeacherAccountsView
+                subjects={database.subjects}
+                students={database.students}
+                isCloudMode={isCloudMode}
+                onSaveSubjectAccount={handleSaveSubjectAccount}
+                onBulkProvision={handleBulkProvision}
+              />
+            )}
 
-          {activeTab === 'walikelas' && (
-            <WaliKelasAccountsView
-              accounts={database.waliKelasAccounts ?? []}
-              availableClasses={availableClasses}
-              students={database.students}
-              school={database.school}
-              isCloudMode={isCloudMode}
-              onSaveWaliAccount={handleSaveWaliAccount}
-              onBulkProvision={handleBulkProvisionWali}
-            />
-          )}
+            {activeTab === 'walikelas' && (
+              <WaliKelasAccountsView
+                accounts={database.waliKelasAccounts ?? []}
+                availableClasses={availableClasses}
+                students={database.students}
+                school={database.school}
+                isCloudMode={isCloudMode}
+                onSaveWaliAccount={handleSaveWaliAccount}
+                onBulkProvision={handleBulkProvisionWali}
+              />
+            )}
 
-          {activeTab === 'cetak' && (
-            <PrintPreviewView
-              students={database.students}
-              selectedStudentId={selectedStudent?.id ?? ''}
-              school={database.school}
-              subjects={database.subjects}
-              printOptions={database.printOptions}
-              selectedClass={selectedClass}
-              availableClasses={availableClasses}
-              waliKelasAccounts={database.waliKelasAccounts ?? []}
-              onSelectClass={setSelectedClass}
-              onSelectStudent={setSelectedStudentId}
-              onUpdatePrintOptions={handleUpdatePrintOptions}
-            />
-          )}
+            {activeTab === 'cetak' && (
+              <PrintPreviewView
+                students={database.students}
+                selectedStudentId={selectedStudent?.id ?? ''}
+                school={database.school}
+                subjects={database.subjects}
+                printOptions={database.printOptions}
+                selectedClass={selectedClass}
+                availableClasses={availableClasses}
+                waliKelasAccounts={database.waliKelasAccounts ?? []}
+                onSelectClass={setSelectedClass}
+                onSelectStudent={setSelectedStudentId}
+                onUpdatePrintOptions={handleUpdatePrintOptions}
+              />
+            )}
 
-          {activeTab === 'pengaturan' && (
-            <SettingsView
-              database={database}
-              onUpdateSchool={handleUpdateSchool}
-              onUpdateSubjects={handleUpdateSubjects}
-              onRestoreDatabase={handleRestoreDatabase}
-              onResetDefault={handleResetDefault}
-            />
-          )}
+            {activeTab === 'pengaturan' && (
+              <SettingsView
+                database={database}
+                onUpdateSchool={handleUpdateSchool}
+                onUpdateSubjects={handleUpdateSubjects}
+                onRestoreDatabase={handleRestoreDatabase}
+                onResetDefault={handleResetDefault}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
     </div>

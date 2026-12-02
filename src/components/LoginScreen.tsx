@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { signInWithPopup, signOut } from 'firebase/auth';
 import { Eye, EyeOff, FileSpreadsheet, KeyRound, LogIn, ShieldCheck } from 'lucide-react';
-import { auth, googleProvider } from '../firebase';
+import { auth, googleProvider } from '../firebaseAuth';
 import {
   AuthStatusResponse,
   bootstrapAdminAccount,
@@ -9,7 +9,6 @@ import {
   loginWithGoogleToken,
   loginWithPassword,
 } from '../services/apiClient';
-import { resolveFirebaseAuthUser } from '../services/firestoreDb';
 import { AuthUser } from '../types/sas';
 
 interface LoginScreenProps {
@@ -71,6 +70,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       const email = cred.user.email?.trim().toLowerCase() ?? '';
+      const { resolveFirebaseAuthUser } = await import('../services/firestoreDb');
       const resolved = await resolveFirebaseAuthUser(
         email,
         cred.user.uid,
